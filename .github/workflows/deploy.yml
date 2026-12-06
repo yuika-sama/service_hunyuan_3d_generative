@@ -47,7 +47,7 @@ jobs:
 
       - name: Run Pytest
         run: |
-          python -m pytest test_handler.py test_gateway.py test_runpod_smoke.py test_material_export.py -v
+          python -m pytest test_handler.py test_gateway.py test_runpod_smoke.py test_material_export.py test_upgrades.py -v
 
   build-and-push:
     name: Build & Push Docker Image to GHCR

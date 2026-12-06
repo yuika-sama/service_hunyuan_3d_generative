@@ -66,7 +66,9 @@ RUN cd /app/3d_generative/Hunyuan3D-2-main/hy3dgen/texgen/differentiable_rendere
 
 COPY 3d_generative/Hunyuan3D-2-main /app/3d_generative/Hunyuan3D-2-main
 
-# Copy application handler, preload helper, and entrypoint
+# Copy shared core, adapters, application handler, preload helper, and entrypoint
+COPY core /app/core
+COPY adapters /app/adapters
 COPY preload_models.py /app/preload_models.py
 COPY runpod_handler.py /app/runpod_handler.py
 COPY start.sh /app/start.sh

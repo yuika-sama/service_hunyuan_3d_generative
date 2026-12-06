@@ -37,8 +37,11 @@ không đưa vào browser/Studio.
 | Action | Chức năng |
 |---|---|
 | `analyze` | Kiểm tra NSFW; trả event `result` |
-| `pipeline` | Kiểm tra ảnh nguồn và mọi ảnh texture được dùng, rồi sinh GLB có texture |
+| `pipeline` | Kiểm tra ảnh nguồn và mọi ảnh texture được dùng, rồi sinh 3D có texture |
 | `generate3d` | Primitive nội bộ cho input đã được kiểm duyệt; không tự chạy NSFW |
+| `raw_mesh` | Sinh nhanh hình khối 3D không texture (`texture=false`) |
+| `paint` | Sơn texture lên mesh có sẵn (`mesh_base64` + 1–6 ảnh tham chiếu) |
+| `capabilities` | Trả schema tham số, giới hạn tài nguyên và các format hỗ trợ |
 
 Dùng `pipeline` cho tác giả Bookaria. Gửi một ảnh dùng chung cho shape và texture:
 
@@ -73,7 +76,10 @@ Không tự POST lại khi submit timeout: job trước có thể đã được 
 - `octree_resolution`: integer 128–512; `face_count`: integer 1000–200000.
 - `guidance_scale`: số hữu hạn 0–20; `bake_exp`: integer 1–16.
 - `texture_resolution` (alias `texture_size`): 256, 512, 1024 hoặc 2048.
-- `texture`, `enable_delight`: JSON boolean. `pipeline` luôn bật texture.
+- `texture`, `enable_delight`, `force_rembg`, `normalise`, `include_thumbnail`: JSON boolean. `pipeline` và `paint` luôn bật texture; `raw_mesh` luôn tắt texture.
+- `output_format`: `glb` (mặc định), `obj` hoặc `ply`.
+- `mesh_base64` (alias `mesh`), `mesh_format` (`glb`/`obj`/`ply`): chỉ dùng cho action `paint`.
+- `paint_mode`: `v2_0` (mặc định tiết kiệm VRAM) hoặc `v2_1_pbr` (tùy chọn full PBR nếu có `HUNYUAN_21_ROOT`).
 - `texture_subfolder` (alias `subfolder`): `hunyuan3d-paint-v2-0` hoặc
   `hunyuan3d-paint-v2-0-turbo`. Nếu paint thường không load, loader hiện có fallback turbo.
 
@@ -82,9 +88,9 @@ Không tự POST lại khi submit timeout: job trước có thể đã được 
 1. `progress`: stage, elapsed_ms, thông tin VRAM nếu có.
 2. `result`: kết quả kiểm duyệt; `texture_moderation` là object với một ảnh,
    là list khi có nhiều ảnh texture.
-3. `file_meta`: name, size, chunks, sha256.
+3. `file_meta`: name, format, size, chunks, sha256.
 4. `file_chunk`: index, data Base64; mỗi chunk gốc 512 KiB.
-5. `done`: timings và VRAM.
+5. `done`: timings, VRAM, `mesh_stats` (vertex/face/extents/bounding_box) và `thumbnail_base64` (nếu bật `include_thumbnail`).
 
 Lỗi có `type: "error"`, `stage`, `error`. SDK Runpod 2.3.0 đã khóa phiên bản
 nhận trường `error` của generator làm lỗi job; client phải xử lý cả terminal
@@ -100,10 +106,13 @@ gửi `Authorization: Bearer <key>` cho mọi API ngoài `/health`.
 | API | Output |
 |---|---|
 | GET /health | Trạng thái tiến trình gateway, không kiểm chứng GPU |
+| GET /capabilities | Schema tham số, giới hạn và định dạng hỗ trợ |
 | POST /analyze | multipart image → NSFW JSON |
-| POST /generate3d | multipart image + texture_image tùy chọn → GLB sau kiểm duyệt |
-| POST /pipeline/process-all | Cùng kiểm duyệt → lưu outputs/*.glb, trả task_id/glb_url |
-| GET /pipeline/result/{task_id}.glb | Tải file; cần cùng khóa dịch vụ |
+| POST /generate3d | multipart image + texture_image tùy chọn + output_format → GLB/OBJ/PLY sau kiểm duyệt |
+| POST /raw-mesh | multipart image + output_format → mesh thô không texture sau kiểm duyệt |
+| POST /paint | multipart mesh + image + output_format → mesh đã sơn texture sau kiểm duyệt |
+| POST /pipeline/process-all | Cùng kiểm duyệt → lưu outputs/*, trả task_id/glb_url |
+| GET /pipeline/result/{task_id}.{ext} | Tải file (`glb`, `obj`, `ply`); cần cùng khóa dịch vụ |
 
 Local chỉ nhận PNG/JPEG, mỗi ảnh tối đa 6 MiB/16 MP. Các model local dùng cấu hình
 mini-turbo trong api_server.py nên chất lượng/thời gian có thể khác Runpod.
@@ -113,7 +122,7 @@ khi tích hợp phải nhập file vào storage Bookaria.
 ## Test
 
 ```bash
-python -m pytest test_handler.py test_gateway.py test_runpod_smoke.py -v
+python -m pytest test_handler.py test_gateway.py test_runpod_smoke.py test_material_export.py test_upgrades.py -v
 ```
 
 Các unit/mock test không tải trọng số hay gọi GPU. Hướng dẫn cài môi trường test CPU,
