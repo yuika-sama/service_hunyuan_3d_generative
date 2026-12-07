@@ -47,13 +47,18 @@ fi
 export HF_MODULES_CACHE="${HF_MODULES_CACHE:-/tmp/bookaria-hf-modules}"
 mkdir -p "$HF_MODULES_CACHE"
 
-# Export Hugging Face download configuration
+# Export Hugging Face & runtime optimization configuration
 # IMPORTANT for RunPod Global Volumes (S3/FUSE): Disable symlinks to prevent broken references and chmod errors
 export HF_HUB_DISABLE_XET="1"
 export HF_HUB_ENABLE_HF_TRANSFER="0"
 export HF_HUB_DOWNLOAD_TIMEOUT="600"
 export HF_HUB_DISABLE_SYMLINKS="1"
 export HF_HUB_DISABLE_SYMLINKS_WARNING="1"
+export HY3DGEN_FAST_CACHE="${HY3DGEN_FAST_CACHE:-1}"
+if [ "${HUNYUAN_ENABLE_DELIGHT:-0}" != "1" ] && [ "${HUNYUAN_ENABLE_DELIGHT:-0}" != "true" ]; then
+    export HY3DGEN_SKIP_UNUSED_DELIGHT="${HY3DGEN_SKIP_UNUSED_DELIGHT:-1}"
+fi
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 
 # Propagate HF_TOKEN to HUGGING_FACE_HUB_TOKEN if set
 if [ -n "$HF_TOKEN" ] && [ -z "$HUGGING_FACE_HUB_TOKEN" ]; then

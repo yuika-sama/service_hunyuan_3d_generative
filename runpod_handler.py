@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 import time
 import traceback
 from typing import Any, Dict, Generator, Optional
@@ -24,6 +25,7 @@ from core.config import (
     DEFAULT_FACE_COUNT,
     DEFAULT_INFERENCE_STEPS,
     DEFAULT_OCTREE_RESOLUTION,
+    DEFAULT_SHAPE_NUM_CHUNKS,
     DEFAULT_TEXTURE_RESOLUTION,
     MAX_IMAGE_PIXELS,
     MAX_IMAGE_SIZE_BYTES,
@@ -116,6 +118,7 @@ class ModelManager:
     _instance = None
 
     def __init__(self):
+        self._lock = threading.RLock()
         self.nsfw_adapter = NSFWModerationAdapter(model_name=NSFW_MODEL_NAME)
         self.hunyuan_adapter = Hunyuan3DAdapter(settings=settings)
         self.nsfw_processor = None
@@ -130,21 +133,23 @@ class ModelManager:
 
     def load_nsfw(self):
         """Lazy load NSFW classification model on CPU."""
-        if self.nsfw_model is None:
-            self.nsfw_adapter.model_name = NSFW_MODEL_NAME
-            self.nsfw_processor, self.nsfw_model = self.nsfw_adapter.load()
-        return self.nsfw_processor, self.nsfw_model
+        with self._lock:
+            if self.nsfw_model is None:
+                self.nsfw_adapter.model_name = NSFW_MODEL_NAME
+                self.nsfw_processor, self.nsfw_model = self.nsfw_adapter.load()
+            return self.nsfw_processor, self.nsfw_model
 
     def load_shape_pipeline(self):
         """Lazy load rembg and shape pipeline with CPU offloading."""
-        if self.hunyuan_worker is None:
-            self.hunyuan_worker = {}
-        self.hunyuan_adapter.rembg = self.hunyuan_worker.get("rembg")
-        self.hunyuan_adapter.shape_pipeline = self.hunyuan_worker.get("shape_pipeline")
-        rembg, shape_pipeline = self.hunyuan_adapter.load_shape_pipeline()
-        self.hunyuan_worker["rembg"] = rembg
-        self.hunyuan_worker["shape_pipeline"] = shape_pipeline
-        return rembg, shape_pipeline
+        with self._lock:
+            if self.hunyuan_worker is None:
+                self.hunyuan_worker = {}
+            self.hunyuan_adapter.rembg = self.hunyuan_worker.get("rembg")
+            self.hunyuan_adapter.shape_pipeline = self.hunyuan_worker.get("shape_pipeline")
+            rembg, shape_pipeline = self.hunyuan_adapter.load_shape_pipeline()
+            self.hunyuan_worker["rembg"] = rembg
+            self.hunyuan_worker["shape_pipeline"] = shape_pipeline
+            return rembg, shape_pipeline
 
     @staticmethod
     def offload_tex_pipeline(tex_pipeline):
@@ -162,16 +167,32 @@ class ModelManager:
         paint_mode: Optional[str] = None,
     ):
         """Lazy load texture pipeline with CPU offloading."""
-        if self.hunyuan_worker is None:
-            self.hunyuan_worker = {}
-        self.hunyuan_adapter.tex_pipeline = self.hunyuan_worker.get("tex_pipeline")
-        tex_pipe = self.hunyuan_adapter.load_tex_pipeline(
-            subfolder=subfolder,
-            paint_mode=paint_mode,
-        )
-        if paint_mode != "v2_1_pbr":
-            self.hunyuan_worker["tex_pipeline"] = tex_pipe
-        return tex_pipe
+        with self._lock:
+            if self.hunyuan_worker is None:
+                self.hunyuan_worker = {}
+            self.hunyuan_adapter.tex_pipeline = self.hunyuan_worker.get("tex_pipeline")
+            tex_pipe = self.hunyuan_adapter.load_tex_pipeline(
+                subfolder=subfolder,
+                paint_mode=paint_mode,
+            )
+            if paint_mode != "v2_1_pbr":
+                self.hunyuan_worker["tex_pipeline"] = tex_pipe
+            return tex_pipe
+
+    def start_background_prewarm(self) -> Optional[threading.Thread]:
+        """Pre-warm NSFW and Shape pipelines into CPU RAM asynchronously at worker startup."""
+        def _prewarm():
+            try:
+                logger.info("[PREWARM] Loading NSFW and Shape pipelines into CPU RAM...")
+                self.load_nsfw()
+                self.load_shape_pipeline()
+                logger.info("[PREWARM] CPU prewarm completed.")
+            except Exception as exc:
+                logger.warning("[PREWARM] Background prewarm skipped/failed: %s", exc)
+
+        thread = threading.Thread(target=_prewarm, name="model-prewarm", daemon=True)
+        thread.start()
+        return thread
 
     def load_hunyuan(self, load_texture: bool = True, texture_subfolder: Optional[str] = None):
         """Load Hunyuan3D pipelines with CPU offloading."""
@@ -253,6 +274,7 @@ def _run_shape_generation(
     steps: int,
     guidance: float,
     start_time: float,
+    num_chunks: int = DEFAULT_SHAPE_NUM_CHUNKS,
 ) -> Generator[Dict[str, Any], None, Any]:
     """Run shape generation inside try/finally so generator.close() always offloads to CPU."""
     logger.info("Moving shape pipeline to %s...", device)
@@ -275,6 +297,8 @@ def _run_shape_generation(
                 octree_resolution=octree_res,
                 num_inference_steps=steps,
                 guidance_scale=guidance,
+                num_chunks=num_chunks,
+                enable_pbar=False,
             )
             if outputs and len(outputs) > 0:
                 mesh = outputs[0]
@@ -297,6 +321,8 @@ def _run_shape_generation(
                     octree_resolution=fallback_octree,
                     num_inference_steps=steps,
                     guidance_scale=guidance,
+                    num_chunks=num_chunks,
+                    enable_pbar=False,
                 )
                 if outputs and len(outputs) > 0:
                     mesh = outputs[0]
@@ -407,6 +433,7 @@ def handle_generate3d(
     seed = int(job_input.get("seed", 1234))
     octree_res = int(job_input.get("octree_resolution", DEFAULT_OCTREE_RESOLUTION))
     steps = int(job_input.get("num_inference_steps", DEFAULT_INFERENCE_STEPS))
+    num_chunks = int(job_input.get("num_chunks", settings.default_shape_num_chunks))
     guidance = float(job_input.get("guidance_scale", 5.0))
     face_count = int(job_input.get("face_count", DEFAULT_FACE_COUNT))
     enable_texture = bool(job_input.get("texture", True))
@@ -490,6 +517,7 @@ def handle_generate3d(
         steps=steps,
         guidance=guidance,
         start_time=start_time,
+        num_chunks=num_chunks,
     )
     shape_ms = int((time.time() - t_shape_start) * 1000)
 
@@ -854,4 +882,6 @@ def handler(job: Dict[str, Any]) -> Generator[Dict[str, Any], None, None]:
 
 if __name__ == "__main__":
     logger.info("Starting Runpod Serverless Worker...")
+    if settings.prewarm_models:
+        model_manager.start_background_prewarm()
     runpod.serverless.start({"handler": handler})

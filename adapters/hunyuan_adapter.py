@@ -106,6 +106,17 @@ class Hunyuan3DAdapter(BaseAdapter):
                     shape_pipeline.enable_flashvdm(topk_mode=topk, mc_algo="mc")
                 except Exception as exc:
                     logger.warning("Could not enable flashvdm: %s", exc)
+            elif self.settings.use_hierarchical_decode:
+                try:
+                    shape_pipeline.enable_flashvdm(
+                        enabled=True,
+                        adaptive_kv_selection=False,
+                        mc_algo="mc",
+                        replace_vae=False,
+                    )
+                    logger.info("Enabled HierarchicalVolumeDecoding for faster shape surface extraction.")
+                except Exception as exc:
+                    logger.warning("Could not enable hierarchical volume decoding: %s", exc)
             self.shape_pipeline = shape_pipeline
 
         clean_vram()

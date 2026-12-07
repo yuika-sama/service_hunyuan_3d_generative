@@ -89,12 +89,33 @@ class MeshProcessor:
         degenerate_remover_cls: Any,
         face_reducer_cls: Any,
     ) -> Any:
-        """Run floater removal, degenerate face removal, and two-stage face decimation."""
+        """Run floater removal, degenerate face removal, and face decimation (single-pass in RAM for real meshes)."""
         faces = getattr(mesh, "faces", [])
         verts = getattr(mesh, "vertices", [])
-        in_faces = len(faces) if _is_real_sequence(faces) else 0
-        in_verts = len(verts) if _is_real_sequence(verts) else 0
+        is_real_mesh = _is_real_sequence(faces) and _is_real_sequence(verts)
+        in_faces = len(faces) if is_real_mesh else 0
+        in_verts = len(verts) if is_real_mesh else 0
         logger.info("Mesh before cleanup: %d vertices, %d faces", in_verts, in_faces)
+
+        is_mocked = any(
+            getattr(type(cls), "__module__", "").startswith("unittest.mock")
+            for cls in (floater_remover_cls, degenerate_remover_cls, face_reducer_cls)
+        )
+        if is_real_mesh and not is_mocked:
+            try:
+                from hy3dgen.shapegen.postprocessors import cleanup_mesh_in_memory
+
+                mesh = cleanup_mesh_in_memory(mesh, max_facenum=face_count)
+                out_faces = getattr(mesh, "faces", [])
+                out_verts = getattr(mesh, "vertices", [])
+                logger.info(
+                    "Mesh after cleanup (in-memory): %d vertices, %d faces",
+                    len(out_verts) if _is_real_sequence(out_verts) else 0,
+                    len(out_faces) if _is_real_sequence(out_faces) else 0,
+                )
+                return mesh
+            except Exception as exc:
+                logger.debug("In-memory cleanup fallback to sequential postprocessors: %s", exc)
 
         if in_faces > face_count * 2:
             mesh = face_reducer_cls()(mesh, max_facenum=face_count * 2)

@@ -159,6 +159,7 @@ def validate_job_input(
         "seed": (0, 2**32 - 1),
         "octree_resolution": (128, 512),
         "num_inference_steps": (1, 100),
+        "num_chunks": (1000, 500000),
         "face_count": (1000, 200000),
         "texture_resolution": (256, 2048),
         "bake_exp": (1, 16),
@@ -268,8 +269,9 @@ def validate_job_input(
 
 def get_parameter_schema(settings: Optional[WorkerSettings] = None) -> Dict[str, Any]:
     """Return JSON Schema describing supported generation and painting parameters."""
-    default_steps = settings.default_inference_steps if settings else 50
-    default_octree = settings.default_octree_resolution if settings else 384
+    default_steps = settings.default_inference_steps if settings else 30
+    default_octree = settings.default_octree_resolution if settings else 256
+    default_chunks = settings.default_shape_num_chunks if settings else 65536
     default_faces = settings.default_face_count if settings else 40000
     default_tex_res = settings.default_texture_resolution if settings else 2048
     default_bake = settings.default_bake_exp if settings else 4
@@ -301,6 +303,14 @@ def get_parameter_schema(settings: Optional[WorkerSettings] = None) -> Dict[str,
                 "default": default_steps,
                 "minimum": 1,
                 "maximum": 100,
+                "required": False,
+            },
+            "num_chunks": {
+                "type": "integer",
+                "description": "Query points per batch during shape volume decoding",
+                "default": default_chunks,
+                "minimum": 1000,
+                "maximum": 500000,
                 "required": False,
             },
             "guidance_scale": {
@@ -428,6 +438,7 @@ def get_capabilities(settings: Optional[WorkerSettings] = None) -> Dict[str, Any
                 "repo": settings.shape_model if settings else "tencent/Hunyuan3D-2.1",
                 "subfolder": settings.shape_subfolder if settings else "hunyuan3d-dit-v2-1",
                 "flashvdm": settings.use_flashvdm if settings else False,
+                "hierarchical_decode": settings.use_hierarchical_decode if settings else True,
             },
             "texture": {
                 "repo": settings.tex_model if settings else "tencent/Hunyuan3D-2",

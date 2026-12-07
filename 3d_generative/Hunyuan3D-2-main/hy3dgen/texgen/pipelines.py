@@ -72,10 +72,17 @@ class Hunyuan3DPaintPipeline:
             os.path.join(subfolder, 'unet', 'diffusion_pytorch_model.bin'),
             os.path.join(subfolder, 'vae', 'diffusion_pytorch_model.bin'),
             os.path.join(subfolder, 'text_encoder', 'pytorch_model.bin'),
-            os.path.join('hunyuan3d-delight-v2-0', 'unet', 'diffusion_pytorch_model.safetensors'),
-            os.path.join('hunyuan3d-delight-v2-0', 'vae', 'diffusion_pytorch_model.safetensors'),
-            os.path.join('hunyuan3d-delight-v2-0', 'text_encoder', 'model.safetensors'),
         ]
+        skip_delight = (
+            config_kwargs.get('enable_delight') is False
+            or os.getenv('HY3DGEN_SKIP_UNUSED_DELIGHT', '0') == '1'
+        )
+        if not skip_delight:
+            required_weights.extend([
+                os.path.join('hunyuan3d-delight-v2-0', 'unet', 'diffusion_pytorch_model.safetensors'),
+                os.path.join('hunyuan3d-delight-v2-0', 'vae', 'diffusion_pytorch_model.safetensors'),
+                os.path.join('hunyuan3d-delight-v2-0', 'text_encoder', 'model.safetensors'),
+            ])
         if 'turbo' in subfolder.lower():
             required_weights.append(os.path.join(subfolder, 'image_encoder', 'model.safetensors'))
 
@@ -94,16 +101,31 @@ class Hunyuan3DPaintPipeline:
                     return False
             return True
 
+        def index_valid(root):
+            index_path = Path(root) / subfolder / 'model_index.json'
+            if not index_path.is_file():
+                return False
+            try:
+                json.loads(index_path.read_text(encoding="utf8"))
+                return True
+            except (UnicodeError, ValueError):
+                return False
+
         root = model_path
         if not os.path.isdir(model_path):
             from huggingface_hub import hf_hub_download, model_info
             base_dir = os.environ.get("HY3DGEN_MODELS", "~/.cache/hy3dgen")
             root = os.path.expanduser(os.path.join(base_dir, model_path))
+            fast_cache = os.getenv("HY3DGEN_FAST_CACHE", "0") == "1"
+            if fast_cache and not missing_files(root) and index_valid(root):
+                return Hunyuan3DTexGenConfig(os.path.join(root, "hunyuan3d-delight-v2-0"),
+                                             os.path.join(root, subfolder), subfolder, **config_kwargs)
+            prefixes = (subfolder + "/",) if skip_delight else (subfolder + "/", "hunyuan3d-delight-v2-0/")
             try:
                 info = model_info(model_path, files_metadata=True)
                 for entry in info.siblings:
                     name = entry.rfilename
-                    if not name.startswith((subfolder + "/", "hunyuan3d-delight-v2-0/")):
+                    if not name.startswith(prefixes):
                         continue
                     if name.endswith((".ckpt", ".pt", ".onnx")) or name == f"{subfolder}/unet/diffusion_pytorch_model.safetensors":
                         continue

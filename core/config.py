@@ -20,11 +20,12 @@ MAX_IMAGE_PIXELS = 16_777_216
 MAX_TEXTURE_IMAGES = 6
 
 # Default generation parameters
-DEFAULT_OCTREE_RESOLUTION = 384
+DEFAULT_OCTREE_RESOLUTION = 256
 DEFAULT_FACE_COUNT = 40000
 DEFAULT_TEXTURE_RESOLUTION = 2048
 DEFAULT_BAKE_EXP = 4
-DEFAULT_INFERENCE_STEPS = 50
+DEFAULT_INFERENCE_STEPS = 30
+DEFAULT_SHAPE_NUM_CHUNKS = 65536
 
 SUPPORTED_OUTPUT_FORMATS = ("glb", "obj", "ply")
 SUPPORTED_MESH_INPUT_FORMATS = ("glb", "obj", "ply")
@@ -106,6 +107,11 @@ def configure_runtime_env() -> str:
     os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = "600"
     os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"
     os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    if volume_path:
+        os.environ.setdefault("HY3DGEN_FAST_CACHE", "1")
+    if os.getenv("HUNYUAN_ENABLE_DELIGHT", "0").lower() not in ("1", "true"):
+        os.environ.setdefault("HY3DGEN_SKIP_UNUSED_DELIGHT", "1")
     if os.getenv("HF_TOKEN") and "HUGGING_FACE_HUB_TOKEN" not in os.environ:
         os.environ["HUGGING_FACE_HUB_TOKEN"] = os.getenv("HF_TOKEN")
 
@@ -192,12 +198,15 @@ class WorkerSettings:
     shape_subfolder: str
     shape_use_safetensors: bool
     use_flashvdm: bool
+    use_hierarchical_decode: bool
+    prewarm_models: bool
     tex_model: str
     tex_subfolder: str
     paint_mode: str
     hunyuan_21_root: str
     default_octree_resolution: int
     default_inference_steps: int
+    default_shape_num_chunks: int
     default_face_count: int
     default_texture_resolution: int
     default_bake_exp: int
@@ -227,6 +236,9 @@ def load_settings(base_dir: Optional[Path] = None) -> WorkerSettings:
         shape_subfolder=shape_subfolder,
         shape_use_safetensors=not shape_model.endswith("Hunyuan3D-2.1"),
         use_flashvdm=use_flashvdm,
+        use_hierarchical_decode=os.getenv("HUNYUAN_HIERARCHICAL_DECODE", "1").lower()
+        in ("1", "true"),
+        prewarm_models=os.getenv("PREWARM_MODELS", "1").lower() in ("1", "true"),
         tex_model=os.getenv("HUNYUAN_TEX_MODEL", "tencent/Hunyuan3D-2"),
         tex_subfolder=os.getenv("HUNYUAN_TEX_SUBFOLDER", "hunyuan3d-paint-v2-0"),
         paint_mode=paint_mode,
@@ -237,7 +249,12 @@ def load_settings(base_dir: Optional[Path] = None) -> WorkerSettings:
         default_octree_resolution=int(
             os.getenv("DEFAULT_OCTREE_RESOLUTION", str(DEFAULT_OCTREE_RESOLUTION))
         ),
-        default_inference_steps=5 if use_flashvdm else DEFAULT_INFERENCE_STEPS,
+        default_inference_steps=5
+        if use_flashvdm
+        else int(os.getenv("DEFAULT_INFERENCE_STEPS", str(DEFAULT_INFERENCE_STEPS))),
+        default_shape_num_chunks=int(
+            os.getenv("DEFAULT_SHAPE_NUM_CHUNKS", str(DEFAULT_SHAPE_NUM_CHUNKS))
+        ),
         default_face_count=int(os.getenv("DEFAULT_FACE_COUNT", str(DEFAULT_FACE_COUNT))),
         default_texture_resolution=int(
             os.getenv("DEFAULT_TEXTURE_RESOLUTION", str(DEFAULT_TEXTURE_RESOLUTION))

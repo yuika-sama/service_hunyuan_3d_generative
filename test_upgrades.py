@@ -269,5 +269,203 @@ class TestGatewayNewRoutes(unittest.TestCase):
                 self.assertTrue(paint_payload["texture"])
 
 
+class TestPerformanceOptimizations(unittest.TestCase):
+    def setUp(self):
+        self.img_b64 = make_png_b64()
+
+    def test_adapter_enables_hierarchical_decoding_for_non_turbo_21(self):
+        settings = load_settings()
+        adapter = Hunyuan3DAdapter(settings)
+        mock_pipe = MagicMock()
+        mock_shapegen_mod = MagicMock()
+        mock_shapegen_mod.Hunyuan3DDiTFlowMatchingPipeline.from_pretrained.return_value = mock_pipe
+
+        with patch.dict(
+            "sys.modules",
+            {
+                "hy3dgen": MagicMock(),
+                "hy3dgen.rembg": MagicMock(),
+                "hy3dgen.shapegen": mock_shapegen_mod,
+            },
+        ):
+            adapter.load_shape_pipeline()
+
+        mock_pipe.enable_flashvdm.assert_called_once_with(
+            enabled=True,
+            adaptive_kv_selection=False,
+            mc_algo="mc",
+            replace_vae=False,
+        )
+
+    @patch.object(runpod_handler.model_manager, "load_hunyuan")
+    def test_explicit_octree_steps_and_chunks_override_defaults(self, mock_load):
+        mock_mesh = MagicMock()
+        mock_mesh.export.side_effect = lambda f, file_type="glb": f.write(make_minimal_glb())
+        mock_shape_pipe = MagicMock(return_value=[mock_mesh])
+        mock_load.return_value = {
+            "rembg": MagicMock(side_effect=lambda img: img),
+            "shape_pipeline": mock_shape_pipe,
+        }
+        mock_shapegen = MagicMock()
+        mock_shapegen.FloaterRemover = MagicMock(return_value=lambda m: m)
+        mock_shapegen.DegenerateFaceRemover = MagicMock(return_value=lambda m: m)
+        mock_shapegen.FaceReducer = MagicMock(return_value=lambda m, max_facenum: m)
+
+        with patch.dict(
+            "sys.modules",
+            {
+                "hy3dgen": MagicMock(),
+                "hy3dgen.shapegen": mock_shapegen,
+                "hy3dgen.rembg": MagicMock(),
+                "hy3dgen.texgen": MagicMock(),
+            },
+        ):
+            events = list(
+                runpod_handler.handler(
+                    {
+                        "input": {
+                            "action": "raw_mesh",
+                            "image_base64": self.img_b64,
+                            "octree_resolution": 384,
+                            "num_inference_steps": 50,
+                            "num_chunks": 120000,
+                        }
+                    }
+                )
+            )
+        self.assertTrue(any(e.get("type") == "done" for e in events))
+        kwargs = mock_shape_pipe.call_args.kwargs
+        self.assertEqual(kwargs["octree_resolution"], 384)
+        self.assertEqual(kwargs["num_inference_steps"], 50)
+        self.assertEqual(kwargs["num_chunks"], 120000)
+
+    def test_in_memory_postprocessors_avoid_temp_ply_files(self):
+        import importlib.util
+        import numpy as np
+        import trimesh
+
+        root = Path(__file__).parent / "3d_generative/Hunyuan3D-2-main/hy3dgen/shapegen"
+        spec = importlib.util.spec_from_file_location(
+            "hy3dgen.shapegen.postprocessors", root / "postprocessors.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+
+        fake_mesh = MagicMock()
+        fake_mesh.vertex_matrix.return_value = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float64)
+        fake_mesh.face_matrix.return_value = np.array([[0, 1, 2]], dtype=np.int32)
+        fake_mesh.face_number.return_value = 1
+
+        fake_meshset = MagicMock()
+        fake_meshset.current_mesh.return_value = fake_mesh
+
+        fake_pymeshlab = MagicMock()
+        fake_pymeshlab.MeshSet.return_value = fake_meshset
+
+        with patch.dict(
+            "sys.modules",
+            {
+                "pymeshlab": fake_pymeshlab,
+                "hy3dgen.shapegen.models": MagicMock(),
+                "hy3dgen.shapegen.models.autoencoders": MagicMock(),
+                "hy3dgen.shapegen.utils": MagicMock(),
+            },
+        ):
+            spec.loader.exec_module(mod)
+            mesh = trimesh.Trimesh(
+                vertices=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32),
+                faces=np.array([[0, 1, 2]], dtype=np.int32),
+                process=False,
+            )
+            with patch.object(mod.tempfile, "mkstemp", side_effect=AssertionError("must not touch disk")):
+                cleaned = mod.cleanup_mesh_in_memory(mesh, max_facenum=40000)
+            self.assertEqual(len(cleaned.vertices), 3)
+            self.assertEqual(len(cleaned.faces), 1)
+            fake_pymeshlab.Mesh.assert_called_once()
+
+    def test_resolve_config_fast_cache_skips_hf_hub_and_delight(self):
+        from importlib.util import module_from_spec, spec_from_file_location
+        from tempfile import TemporaryDirectory
+
+        root = Path(__file__).parent / "3d_generative/Hunyuan3D-2-main/hy3dgen/texgen"
+        spec = spec_from_file_location("hy3dgen.texgen.pipelines_fast_test", root / "pipelines.py")
+        paint = module_from_spec(spec)
+        with patch.dict(
+            "sys.modules",
+            {
+                f"hy3dgen.texgen.{name}": MagicMock()
+                for name in (
+                    "differentiable_renderer.mesh_render",
+                    "utils.dehighlight_utils",
+                    "utils.multiview_utils",
+                    "utils.imagesuper_utils",
+                    "utils.uv_warp_utils",
+                )
+            },
+        ):
+            spec.loader.exec_module(paint)
+
+        with TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "tencent/Hunyuan3D-2" / "hunyuan3d-paint-v2-0"
+            for rel in (
+                "model_index.json",
+                "unet/diffusion_pytorch_model.bin",
+                "vae/diffusion_pytorch_model.bin",
+                "text_encoder/pytorch_model.bin",
+            ):
+                dest = repo_dir / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"{}" if rel.endswith(".json") else b"x" * 1500)
+
+            hub = MagicMock()
+            with patch.dict(
+                os.environ,
+                {
+                    "HY3DGEN_MODELS": tmp,
+                    "HY3DGEN_FAST_CACHE": "1",
+                    "HY3DGEN_SKIP_UNUSED_DELIGHT": "1",
+                },
+            ), patch.dict("sys.modules", {"huggingface_hub": hub}):
+                cfg = paint.Hunyuan3DPaintPipeline.resolve_config(
+                    "tencent/Hunyuan3D-2", "hunyuan3d-paint-v2-0", enable_delight=False
+                )
+            self.assertEqual(cfg.pipe_name, "hunyuanpaint")
+            hub.model_info.assert_not_called()
+            hub.hf_hub_download.assert_not_called()
+
+    def test_preload_skips_nsfw_ram_load_when_snapshot_cached(self):
+        import preload_models
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            snap = Path(tmp) / "hub" / "models--strangerguardhf--nsfw_image_detection" / "snapshots" / "rev1"
+            snap.mkdir(parents=True)
+            (snap / "config.json").write_text("{}", encoding="utf-8")
+            (snap / "model.safetensors").write_bytes(b"weights")
+
+            mock_transformers = MagicMock()
+            with patch.dict(os.environ, {"HF_HOME": tmp}), patch.dict(
+                "sys.modules",
+                {
+                    "hy3dgen": MagicMock(),
+                    "hy3dgen.rembg": MagicMock(),
+                    "transformers": mock_transformers,
+                },
+            ), patch.object(preload_models, "preload_shape_checkpoint"):
+                preload_models.preload(full_texture=False, include_nsfw=True)
+
+            mock_transformers.AutoImageProcessor.from_pretrained.assert_not_called()
+            mock_transformers.SiglipForImageClassification.from_pretrained.assert_not_called()
+
+    def test_background_prewarm_loads_nsfw_and_shape(self):
+        mgr = runpod_handler.ModelManager()
+        with patch.object(mgr, "load_nsfw") as mock_nsfw, patch.object(
+            mgr, "load_shape_pipeline"
+        ) as mock_shape:
+            thread = mgr.start_background_prewarm()
+            thread.join(timeout=2.0)
+        mock_nsfw.assert_called_once()
+        mock_shape.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

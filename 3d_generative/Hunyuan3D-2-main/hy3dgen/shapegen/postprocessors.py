@@ -75,48 +75,36 @@ def remove_floater(mesh: pymeshlab.MeshSet, nbfaceratio: float = 0.0005):
 
 
 def pymeshlab2trimesh(mesh: pymeshlab.MeshSet):
-    fd, temp_path = tempfile.mkstemp(suffix='.ply')
-    os.close(fd)
-    try:
-        mesh.save_current_mesh(temp_path)
-        mesh_out = trimesh.load(temp_path)
-    finally:
-        if os.path.exists(temp_path):
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
-    # 检查加载的对象类型
-    if isinstance(mesh_out, trimesh.Scene):
-        combined_mesh = trimesh.Trimesh()
-        # 如果是Scene，遍历所有的geometry并合并
-        for geom in mesh_out.geometry.values():
-            combined_mesh = trimesh.util.concatenate([combined_mesh, geom])
-        mesh_out = combined_mesh
-    return mesh_out
+    curr = mesh.current_mesh()
+    verts = np.asarray(curr.vertex_matrix(), dtype=np.float32)
+    faces = np.asarray(curr.face_matrix(), dtype=np.int64)
+    return trimesh.Trimesh(vertices=verts, faces=faces, process=False)
 
 
 def trimesh2pymeshlab(mesh: trimesh.Trimesh):
-    fd, temp_path = tempfile.mkstemp(suffix='.ply')
-    os.close(fd)
-    try:
-        if isinstance(mesh, trimesh.scene.Scene):
-            for idx, obj in enumerate(mesh.geometry.values()):
-                if idx == 0:
-                    temp_mesh = obj
-                else:
-                    temp_mesh = temp_mesh + obj
-            mesh = temp_mesh
-        mesh.export(temp_path)
-        ms = pymeshlab.MeshSet()
-        ms.load_new_mesh(temp_path)
-    finally:
-        if os.path.exists(temp_path):
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
+    if isinstance(mesh, trimesh.scene.Scene):
+        geoms = list(mesh.geometry.values())
+        mesh = trimesh.util.concatenate(geoms) if len(geoms) > 1 else geoms[0]
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int32)
+    ms = pymeshlab.MeshSet()
+    ms.add_mesh(pymeshlab.Mesh(vertex_matrix=verts, face_matrix=faces), "converted_mesh")
     return ms
+
+
+def cleanup_mesh_in_memory(mesh: Union[trimesh.Trimesh, trimesh.Scene], max_facenum: int = 40000):
+    """Run pre-reduction, floater removal, degenerate cleanup, and decimation in a single MeshSet."""
+    ms = trimesh2pymeshlab(mesh)
+    if ms.current_mesh().face_number() > max_facenum * 2:
+        ms = reduce_face(ms, max_facenum=max_facenum * 2)
+    ms = remove_floater(ms)
+    try:
+        ms.apply_filter("meshing_remove_duplicate_faces")
+        ms.apply_filter("meshing_remove_null_faces")
+    except Exception:
+        pass
+    ms = reduce_face(ms, max_facenum=max_facenum)
+    return pymeshlab2trimesh(ms)
 
 
 def export_mesh(input, output):

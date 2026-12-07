@@ -358,8 +358,9 @@ class TestRunpodHandler(unittest.TestCase):
         self.assertIn("total_ms", done_event["timings"])
 
         shape_args = mock_shape_pipe.call_args.kwargs
-        self.assertEqual(shape_args["octree_resolution"], 384)
-        self.assertEqual(shape_args["num_inference_steps"], 50)
+        self.assertEqual(shape_args["octree_resolution"], 256)
+        self.assertEqual(shape_args["num_inference_steps"], 30)
+        self.assertEqual(shape_args["num_chunks"], 65536)
         self.assertNotIn("mc_algo", shape_args)
         mock_shapegen.FloaterRemover.assert_called_once()
         mock_face_reducer.assert_called_once_with(mock_mesh, max_facenum=40000)

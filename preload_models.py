@@ -31,6 +31,21 @@ HUNYUAN_SHAPE_USE_SAFETENSORS = _SETTINGS.shape_use_safetensors
 apply_torch_transformers_shims(HUNYUAN_DIR)
 
 
+def _nsfw_snapshot_cached(model_name: str) -> bool:
+    """Return True if a complete HuggingFace snapshot for the NSFW classifier already exists locally."""
+    hf_home = Path(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")))
+    for candidate in (model_name, model_name.replace("_", "-")):
+        snaps = hf_home / "hub" / f"models--{candidate.replace('/', '--')}" / "snapshots"
+        if not snaps.is_dir():
+            continue
+        for snap in snaps.iterdir():
+            if (snap / "config.json").is_file() and (
+                (snap / "model.safetensors").is_file() or (snap / "pytorch_model.bin").is_file()
+            ):
+                return True
+    return False
+
+
 def preload_shape_checkpoint():
     """Download shape weights without instantiating the multi-GB model."""
     from hy3dgen.shape_checkpoint import smart_load_model
@@ -102,36 +117,39 @@ def preload(full_texture: bool = False, include_nsfw: bool = False):
         print("[PRELOAD] 4/4 Checking / downloading NSFW classification model...")
         nsfw_name = os.getenv("NSFW_MODEL_NAME", "strangerguardhf/nsfw_image_detection")
         try:
-            from transformers import AutoImageProcessor, SiglipForImageClassification
+            if _nsfw_snapshot_cached(nsfw_name):
+                print("[PRELOAD] NSFW classification snapshot already cached; skipping RAM load.")
+            else:
+                from transformers import AutoImageProcessor, SiglipForImageClassification
 
-            try:
-                AutoImageProcessor.from_pretrained(nsfw_name)
-                SiglipForImageClassification.from_pretrained(nsfw_name)
-            except Exception as load_err:
-                print(
-                    f"[PRELOAD WARNING] Initial NSFW load failed ({load_err}). Cleaning corrupt cache and retrying..."
-                )
-                hf_home = os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface"))
-                for repo_name in [
-                    "models--strangerguardhf--nsfw_image_detection",
-                    "models--strangerguardhf--nsfw-image-detection",
-                ]:
-                    repo_dir = Path(hf_home) / "hub" / repo_name
-                    if repo_dir.exists():
-                        print(f"[PRELOAD REPAIR] Removing corrupt cache at {repo_dir}")
-                        shutil.rmtree(repo_dir, ignore_errors=True)
-                fallback_name = (
-                    "strangerguardhf/nsfw-image-detection"
-                    if nsfw_name == "strangerguardhf/nsfw_image_detection"
-                    else nsfw_name
-                )
                 try:
-                    AutoImageProcessor.from_pretrained(nsfw_name, force_download=True)
-                    SiglipForImageClassification.from_pretrained(nsfw_name, force_download=True)
-                except Exception:
-                    AutoImageProcessor.from_pretrained(fallback_name, force_download=True)
-                    SiglipForImageClassification.from_pretrained(fallback_name, force_download=True)
-            print("[PRELOAD] NSFW classification model ready.")
+                    AutoImageProcessor.from_pretrained(nsfw_name)
+                    SiglipForImageClassification.from_pretrained(nsfw_name)
+                except Exception as load_err:
+                    print(
+                        f"[PRELOAD WARNING] Initial NSFW load failed ({load_err}). Cleaning corrupt cache and retrying..."
+                    )
+                    hf_home = os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface"))
+                    for repo_name in [
+                        "models--strangerguardhf--nsfw_image_detection",
+                        "models--strangerguardhf--nsfw-image-detection",
+                    ]:
+                        repo_dir = Path(hf_home) / "hub" / repo_name
+                        if repo_dir.exists():
+                            print(f"[PRELOAD REPAIR] Removing corrupt cache at {repo_dir}")
+                            shutil.rmtree(repo_dir, ignore_errors=True)
+                    fallback_name = (
+                        "strangerguardhf/nsfw-image-detection"
+                        if nsfw_name == "strangerguardhf/nsfw_image_detection"
+                        else nsfw_name
+                    )
+                    try:
+                        AutoImageProcessor.from_pretrained(nsfw_name, force_download=True)
+                        SiglipForImageClassification.from_pretrained(nsfw_name, force_download=True)
+                    except Exception:
+                        AutoImageProcessor.from_pretrained(fallback_name, force_download=True)
+                        SiglipForImageClassification.from_pretrained(fallback_name, force_download=True)
+                print("[PRELOAD] NSFW classification model ready.")
         except Exception as e:
             print(f"[PRELOAD WARNING] NSFW model preload failed: {e}")
 

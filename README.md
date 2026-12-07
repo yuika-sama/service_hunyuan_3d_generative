@@ -12,7 +12,7 @@ Không có bước rig/sinh animation nhân vật.
 |---|---|
 | Shape | `tencent/Hunyuan3D-2.1`, `hunyuan3d-dit-v2-1` |
 | Paint | `tencent/Hunyuan3D-2`, `hunyuan3d-paint-v2-0` |
-| Shape steps / octree / faces | 50 / 384 / 40.000 |
+| Shape steps / octree / chunks / faces | 30 / 256 / 65.536 / 40.000 (`HierarchicalVolumeDecoding`) |
 | Texture | 2048 px, delight tắt |
 | Turbo shape | Chỉ bật FlashVDM khi subfolder shape có `turbo`; mặc định 5 steps khi đó |
 | Runtime | Python 3.10, CUDA 12.1, torch 2.5.1, torchvision 0.20.1, Runpod SDK 2.3.0 |
