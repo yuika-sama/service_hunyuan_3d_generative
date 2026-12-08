@@ -114,6 +114,7 @@ class Hunyuan3DAdapter(BaseAdapter):
                         mc_algo="mc",
                         replace_vae=False,
                     )
+                    shape_pipeline._hierarchical_decode_enabled = True
                     logger.info("Enabled HierarchicalVolumeDecoding for faster shape surface extraction.")
                 except Exception as exc:
                     logger.warning("Could not enable hierarchical volume decoding: %s", exc)

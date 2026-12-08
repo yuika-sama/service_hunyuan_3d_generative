@@ -231,7 +231,8 @@ class HierarchicalVolumeDecoding:
         batch_logits = []
         batch_size = latents.shape[0]
         for start in tqdm(range(0, xyz_samples.shape[0], num_chunks),
-                          desc=f"Hierarchical Volume Decoding [r{resolutions[0] + 1}]"):
+                          desc=f"Hierarchical Volume Decoding [r{resolutions[0] + 1}]",
+                          disable=not enable_pbar):
             queries = xyz_samples[start: start + num_chunks, :]
             batch_queries = repeat(queries, "p c -> b p c", b=batch_size)
             logits = geo_decoder(queries=batch_queries, latents=latents)
@@ -272,12 +273,13 @@ class HierarchicalVolumeDecoding:
                            max(0, mid_z - 1):min(next_index.shape[2], mid_z + 2)] = 1
                 nidx = torch.where(next_index > 0)
 
-            next_points = torch.stack(nidx, dim=1)
-            next_points = (next_points * torch.tensor(resolution, dtype=next_points.dtype, device=device) +
-                           torch.tensor(bbox_min, dtype=next_points.dtype, device=device))
+            next_points = torch.stack(nidx, dim=1).to(dtype=torch.float32)
+            next_points = (next_points * torch.tensor(resolution, dtype=torch.float32, device=device) +
+                           torch.tensor(bbox_min, dtype=torch.float32, device=device))
             batch_logits = []
             for start in tqdm(range(0, next_points.shape[0], num_chunks),
-                              desc=f"Hierarchical Volume Decoding [r{octree_depth_now + 1}]"):
+                              desc=f"Hierarchical Volume Decoding [r{octree_depth_now + 1}]",
+                              disable=not enable_pbar):
                 queries = next_points[start: start + num_chunks, :]
                 batch_queries = repeat(queries, "p c -> b p c", b=batch_size)
                 logits = geo_decoder(queries=batch_queries.to(latents.dtype), latents=latents)

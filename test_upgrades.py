@@ -440,6 +440,7 @@ class TestPerformanceOptimizations(unittest.TestCase):
             snap = Path(tmp) / "hub" / "models--strangerguardhf--nsfw_image_detection" / "snapshots" / "rev1"
             snap.mkdir(parents=True)
             (snap / "config.json").write_text("{}", encoding="utf-8")
+            (snap / "preprocessor_config.json").write_text("{}", encoding="utf-8")
             (snap / "model.safetensors").write_bytes(b"weights")
 
             mock_transformers = MagicMock()
@@ -465,6 +466,94 @@ class TestPerformanceOptimizations(unittest.TestCase):
             thread.join(timeout=2.0)
         mock_nsfw.assert_called_once()
         mock_shape.assert_called_once()
+
+    def test_hierarchical_volume_decoding_produces_floating_point_surface_coordinates(self):
+        import importlib.util
+        import torch
+
+        root = Path(__file__).parent / "3d_generative/Hunyuan3D-2-main/hy3dgen/shapegen/models/autoencoders"
+        spec = importlib.util.spec_from_file_location(
+            "test_volume_decoders", root / "volume_decoders.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        fake_einops = types.SimpleNamespace(
+            repeat=lambda x, pattern, b=1: x.unsqueeze(0).expand(b, -1, -1)
+        )
+        with patch.dict("sys.modules", {"einops": fake_einops}):
+            source = (root / "volume_decoders.py").read_text(encoding="utf-8")
+            source = source.replace(
+                "from .attention_blocks import CrossAttentionDecoder\n"
+                "from .attention_processors import FlashVDMCrossAttentionProcessor, FlashVDMTopMCrossAttentionProcessor\n"
+                "from ...utils import logger",
+                "CrossAttentionDecoder = object\n"
+                "FlashVDMCrossAttentionProcessor = object\n"
+                "FlashVDMTopMCrossAttentionProcessor = object\n"
+                "import logging; logger = logging.getLogger('test_vd')",
+            )
+            ns = {}
+            exec(compile(source, str(root / "volume_decoders.py"), "exec"), ns)
+
+        decoder = ns["HierarchicalVolumeDecoding"]()
+        latents = torch.zeros((1, 4, 8), dtype=torch.float32)
+
+        seen_min = []
+        seen_max = []
+
+        def sphere_sdf(queries, latents):
+            # Signed distance: positive inside sphere of radius 0.5, negative outside
+            seen_min.append(float(queries.min()))
+            seen_max.append(float(queries.max()))
+            dist = torch.linalg.norm(queries, dim=-1, keepdim=True)
+            return 0.5 - dist
+
+        grid = decoder(
+            latents=latents,
+            geo_decoder=sphere_sdf,
+            octree_resolution=128,
+            num_chunks=65536,
+            enable_pbar=False,
+        )
+        valid = grid[~torch.isnan(grid)]
+        self.assertGreater(float(valid.max()), 0.0)
+        self.assertLess(float(valid.min()), 0.0)
+        # Ensure fine level queries were NOT collapsed to integer (-1, -1, -1)
+        self.assertGreater(max(seen_max), 0.25)
+        self.assertLess(min(seen_min), -0.25)
+
+    @patch.object(runpod_handler, "HUNYUAN_USE_FLASHVDM", False)
+    @patch.object(runpod_handler.model_manager, "load_hunyuan")
+    def test_hierarchical_decode_falls_back_to_vanilla_on_empty_mesh(self, mock_load):
+        mock_mesh = MagicMock()
+        mock_mesh.export.side_effect = lambda f, file_type="glb": f.write(make_minimal_glb())
+        mock_shape_pipe = MagicMock()
+        mock_shape_pipe._hierarchical_decode_enabled = True
+        mock_shape_pipe.side_effect = [[None], [mock_mesh]]
+        mock_load.return_value = {
+            "rembg": MagicMock(side_effect=lambda img: img),
+            "shape_pipeline": mock_shape_pipe,
+        }
+        mock_shapegen = MagicMock()
+        mock_shapegen.FloaterRemover = MagicMock(return_value=lambda m: m)
+        mock_shapegen.DegenerateFaceRemover = MagicMock(return_value=lambda m: m)
+        mock_shapegen.FaceReducer = MagicMock(return_value=lambda m, max_facenum: m)
+
+        with patch.dict(
+            "sys.modules",
+            {
+                "hy3dgen": MagicMock(),
+                "hy3dgen.shapegen": mock_shapegen,
+                "hy3dgen.rembg": MagicMock(),
+                "hy3dgen.texgen": MagicMock(),
+            },
+        ):
+            events = list(
+                runpod_handler.handler(
+                    {"input": {"action": "raw_mesh", "image_base64": self.img_b64}}
+                )
+            )
+        mock_shape_pipe.enable_flashvdm.assert_any_call(enabled=False)
+        self.assertEqual(mock_shape_pipe.call_count, 2)
+        self.assertTrue(any(e.get("type") == "done" for e in events))
 
 
 if __name__ == "__main__":

@@ -32,17 +32,28 @@ apply_torch_transformers_shims(HUNYUAN_DIR)
 
 
 def _nsfw_snapshot_cached(model_name: str) -> bool:
-    """Return True if a complete HuggingFace snapshot for the NSFW classifier already exists locally."""
+    """Return True if a complete, valid HuggingFace snapshot for the NSFW classifier exists locally."""
+    import json
+
     hf_home = Path(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")))
     for candidate in (model_name, model_name.replace("_", "-")):
         snaps = hf_home / "hub" / f"models--{candidate.replace('/', '--')}" / "snapshots"
         if not snaps.is_dir():
             continue
         for snap in snaps.iterdir():
-            if (snap / "config.json").is_file() and (
-                (snap / "model.safetensors").is_file() or (snap / "pytorch_model.bin").is_file()
-            ):
+            cfg = snap / "config.json"
+            prep = snap / "preprocessor_config.json"
+            has_weights = (snap / "model.safetensors").is_file() or (
+                snap / "pytorch_model.bin"
+            ).is_file()
+            if not (cfg.is_file() and prep.is_file() and has_weights):
+                continue
+            try:
+                json.loads(cfg.read_text(encoding="utf-8"))
+                json.loads(prep.read_text(encoding="utf-8"))
                 return True
+            except (OSError, UnicodeError, ValueError):
+                continue
     return False
 
 

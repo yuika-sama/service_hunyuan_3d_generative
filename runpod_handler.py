@@ -288,6 +288,9 @@ def _run_shape_generation(
             "vram": get_vram_info(),
         }
 
+        use_hierarchical = getattr(shape_pipeline, "_hierarchical_decode_enabled", False) is True
+        can_fallback = HUNYUAN_USE_FLASHVDM or use_hierarchical
+
         gen_dev = device if (torch.cuda.is_available() and str(device).startswith("cuda")) else "cpu"
         try:
             generator = torch.Generator(device=gen_dev).manual_seed(seed)
@@ -303,11 +306,11 @@ def _run_shape_generation(
             if outputs and len(outputs) > 0:
                 mesh = outputs[0]
         except Exception as exc:
-            if not HUNYUAN_USE_FLASHVDM:
+            if not can_fallback:
                 raise
-            logger.warning("Shape generation with FlashVDM encountered an error: %s", exc)
+            logger.warning("Shape generation with accelerated decoding encountered an error: %s", exc)
 
-        if HUNYUAN_USE_FLASHVDM and not is_mesh_valid(mesh):
+        if can_fallback and not is_mesh_valid(mesh):
             logger.warning(
                 "Shape generation returned an empty mesh; retrying once with the standard decoder..."
             )
@@ -328,8 +331,16 @@ def _run_shape_generation(
                     mesh = outputs[0]
             finally:
                 try:
-                    topk = "merge" if "mini" in HUNYUAN_SHAPE_MODEL.lower() else "mean"
-                    shape_pipeline.enable_flashvdm(topk_mode=topk, mc_algo="mc")
+                    if HUNYUAN_USE_FLASHVDM:
+                        topk = "merge" if "mini" in HUNYUAN_SHAPE_MODEL.lower() else "mean"
+                        shape_pipeline.enable_flashvdm(topk_mode=topk, mc_algo="mc")
+                    elif use_hierarchical:
+                        shape_pipeline.enable_flashvdm(
+                            enabled=True,
+                            adaptive_kv_selection=False,
+                            mc_algo="mc",
+                            replace_vae=False,
+                        )
                 except Exception:
                     pass
     finally:
