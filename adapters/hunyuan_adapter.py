@@ -14,6 +14,7 @@ from PIL import Image
 import torch
 
 from core.config import WorkerSettings, clean_vram
+from core.fast_cache import stage_directory_to_local, stage_file_to_local
 from core.mesh_utils import is_mesh_valid
 from core.validation import get_parameter_schema
 
@@ -82,6 +83,10 @@ class Hunyuan3DAdapter(BaseAdapter):
                     os.remove(u2net_path)
                 except OSError:
                     pass
+            elif os.path.isfile(u2net_path):
+                staged_u2net = stage_file_to_local(Path(u2net_path), "u2net/u2net.onnx")
+                if staged_u2net != Path(u2net_path):
+                    os.environ["U2NET_HOME"] = str(staged_u2net.parent)
             from hy3dgen.rembg import BackgroundRemover
 
             self.rembg = BackgroundRemover()
@@ -181,9 +186,24 @@ class Hunyuan3DAdapter(BaseAdapter):
         )
         from hy3dgen.texgen import Hunyuan3DPaintPipeline
 
+        tex_source = self.settings.tex_model
+        if not os.path.isdir(tex_source):
+            hy3d_base = os.path.expanduser(os.environ.get("HY3DGEN_MODELS", "~/.cache/hy3dgen"))
+            cached_model_root = Path(hy3d_base) / tex_source
+            cached_subfolder = cached_model_root / target_subfolder
+            if cached_subfolder.is_dir() and (cached_subfolder / "model_index.json").is_file():
+                staged_sub = stage_directory_to_local(
+                    cached_subfolder,
+                    f"texture/{tex_source}/{target_subfolder}",
+                    skip_exts=(".ckpt", ".pt", ".onnx"),
+                    skip_rel_paths=("unet/diffusion_pytorch_model.safetensors",),
+                )
+                if staged_sub != cached_subfolder:
+                    tex_source = str(staged_sub.parent)
+
         try:
             tex_pipeline = Hunyuan3DPaintPipeline.from_pretrained(
-                self.settings.tex_model, subfolder=target_subfolder
+                tex_source, subfolder=target_subfolder
             )
             tex_pipeline._loaded_subfolder = target_subfolder
             tex_pipeline._paint_mode = "v2_0"

@@ -13,6 +13,7 @@ from PIL import Image
 import torch
 
 from core.config import NSFW_BAD_LABELS, NSFW_LABELS
+from core.fast_cache import stage_directory_to_local
 
 from .base import AdapterStatus, BaseAdapter
 
@@ -28,6 +29,19 @@ class NSFWModerationAdapter(BaseAdapter):
         self.processor = None
         self.model = None
 
+    @staticmethod
+    def _find_cached_snapshot(model_name: str) -> Optional[Path]:
+        hf_home = Path(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")))
+        for candidate in (model_name, model_name.replace("_", "-")):
+            snaps = hf_home / "hub" / f"models--{candidate.replace('/', '--')}" / "snapshots"
+            if not snaps.is_dir():
+                continue
+            for snap in snaps.iterdir():
+                if (snap / "config.json").is_file() and (snap / "preprocessor_config.json").is_file():
+                    if (snap / "model.safetensors").is_file() or (snap / "pytorch_model.bin").is_file():
+                        return snap
+        return None
+
     def load(self) -> Tuple[Any, Any]:
         """Lazy-load NSFW classification model and processor on CPU."""
         if self.model is not None and self.processor is not None:
@@ -38,8 +52,31 @@ class NSFWModerationAdapter(BaseAdapter):
         from transformers import AutoImageProcessor, SiglipForImageClassification
 
         try:
-            self.processor = AutoImageProcessor.from_pretrained(self.model_name)
-            self.model = SiglipForImageClassification.from_pretrained(self.model_name).to("cpu")
+            cached_snap = self._find_cached_snapshot(self.model_name)
+            if cached_snap is not None:
+                local_snap = stage_directory_to_local(
+                    cached_snap,
+                    f"nsfw/{cached_snap.parent.parent.name}/{cached_snap.name}",
+                )
+                self.processor = AutoImageProcessor.from_pretrained(
+                    str(local_snap), local_files_only=True
+                )
+                self.model = SiglipForImageClassification.from_pretrained(
+                    str(local_snap), local_files_only=True
+                ).to("cpu")
+            else:
+                try:
+                    self.processor = AutoImageProcessor.from_pretrained(
+                        self.model_name, local_files_only=True
+                    )
+                    self.model = SiglipForImageClassification.from_pretrained(
+                        self.model_name, local_files_only=True
+                    ).to("cpu")
+                except OSError:
+                    self.processor = AutoImageProcessor.from_pretrained(self.model_name)
+                    self.model = SiglipForImageClassification.from_pretrained(
+                        self.model_name
+                    ).to("cpu")
         except Exception as exc:
             logger.warning(
                 "Initial NSFW load failed (%s). Cleaning corrupt cache and retrying...", exc

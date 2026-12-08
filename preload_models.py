@@ -91,10 +91,13 @@ def preload(full_texture: bool = False, include_nsfw: bool = False):
                 os.remove(u2net_path)
             except OSError:
                 pass
-        from hy3dgen.rembg import BackgroundRemover
+        if os.path.isfile(u2net_path) and os.path.getsize(u2net_path) >= 100 * 1024 * 1024:
+            print("[PRELOAD] BackgroundRemover (u2net.onnx) already cached; skipping RAM load.")
+        else:
+            from hy3dgen.rembg import BackgroundRemover
 
-        BackgroundRemover()
-        print("[PRELOAD] BackgroundRemover ready.")
+            BackgroundRemover()
+            print("[PRELOAD] BackgroundRemover ready.")
     except Exception as e:
         print(f"[PRELOAD WARNING] BackgroundRemover failed: {e}")
         failures.append("BackgroundRemover")

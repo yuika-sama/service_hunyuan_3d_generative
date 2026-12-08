@@ -212,6 +212,7 @@ class WorkerSettings:
     default_bake_exp: int
     enable_delight: bool
     hunyuan_dir: str
+    prewarm_texture: bool = False
 
     @property
     def default_output_format(self) -> str:
@@ -262,4 +263,5 @@ def load_settings(base_dir: Optional[Path] = None) -> WorkerSettings:
         default_bake_exp=int(os.getenv("DEFAULT_BAKE_EXP", str(DEFAULT_BAKE_EXP))),
         enable_delight=os.getenv("HUNYUAN_ENABLE_DELIGHT", "0").lower() in ("1", "true"),
         hunyuan_dir=hunyuan_dir,
+        prewarm_texture=os.getenv("PREWARM_TEXTURE", "0").lower() in ("1", "true"),
     )

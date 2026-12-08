@@ -555,6 +555,83 @@ class TestPerformanceOptimizations(unittest.TestCase):
         self.assertEqual(mock_shape_pipe.call_count, 2)
         self.assertTrue(any(e.get("type") == "done" for e in events))
 
+    def test_fast_cache_stages_network_volume_files_and_dirs(self):
+        from tempfile import TemporaryDirectory
+        from core.fast_cache import (
+            read_file_sequential_bytes,
+            stage_directory_to_local,
+            stage_file_to_local,
+        )
+
+        with TemporaryDirectory() as vol_dir, TemporaryDirectory() as local_dir:
+            vol_path = Path(vol_dir)
+            ckpt = vol_path / "models" / "shape" / "model.fp16.ckpt"
+            ckpt.parent.mkdir(parents=True)
+            ckpt.write_bytes(b"abc123" * 16)
+
+            tex_dir = vol_path / "models" / "tex"
+            (tex_dir / "unet").mkdir(parents=True)
+            (tex_dir / "model_index.json").write_text("{}", encoding="utf-8")
+            (tex_dir / "unet" / "diffusion_pytorch_model.bin").write_bytes(b"weights")
+            (tex_dir / "unet" / "diffusion_pytorch_model.safetensors").write_bytes(b"unused")
+
+            with patch.dict(
+                os.environ,
+                {"RUNPOD_VOLUME_PATH": str(vol_path), "LOCAL_CACHE_DIR": local_dir},
+            ):
+                staged_ckpt = stage_file_to_local(ckpt, "shape/model.fp16.ckpt", volume_path=str(vol_path))
+                self.assertNotEqual(staged_ckpt, ckpt)
+                self.assertEqual(staged_ckpt.read_bytes(), ckpt.read_bytes())
+
+                staged_tex = stage_directory_to_local(
+                    tex_dir,
+                    "tex",
+                    volume_path=str(vol_path),
+                    skip_rel_paths=("unet/diffusion_pytorch_model.safetensors",),
+                )
+                self.assertNotEqual(staged_tex, tex_dir)
+                self.assertTrue((staged_tex / "unet" / "diffusion_pytorch_model.bin").is_file())
+                self.assertFalse((staged_tex / "unet" / "diffusion_pytorch_model.safetensors").exists())
+
+                buf = read_file_sequential_bytes(ckpt, volume_path=str(vol_path))
+                self.assertIsNotNone(buf)
+                self.assertEqual(buf.read(), ckpt.read_bytes())
+                buf.close()
+
+    def test_preload_skips_u2net_session_when_checkpoint_cached(self):
+        import preload_models
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            u2net_file = Path(tmp) / "u2net.onnx"
+            u2net_file.write_bytes(b"\x00")
+            # Simulate a >=100MB cached u2net.onnx sparsely without allocating disk.
+            with open(u2net_file, "r+b") as f:
+                f.truncate(101 * 1024 * 1024)
+
+            rembg = MagicMock()
+            with patch.dict(os.environ, {"U2NET_HOME": tmp}), patch.dict(
+                "sys.modules", {"hy3dgen": MagicMock(), "hy3dgen.rembg": rembg}
+            ), patch.object(preload_models, "preload_shape_checkpoint"):
+                preload_models.preload(full_texture=False, include_nsfw=False)
+            rembg.BackgroundRemover.assert_not_called()
+
+    def test_background_prewarm_loads_texture_when_enabled(self):
+        mgr = runpod_handler.ModelManager()
+        patched_settings = types.SimpleNamespace(
+            **{**vars(runpod_handler.settings), "prewarm_texture": True}
+        )
+        with patch.object(runpod_handler, "settings", patched_settings), patch.object(
+            mgr, "load_nsfw"
+        ) as mock_nsfw, patch.object(mgr, "load_shape_pipeline") as mock_shape, patch.object(
+            mgr, "load_tex_pipeline"
+        ) as mock_tex:
+            thread = mgr.start_background_prewarm()
+            thread.join(timeout=2.0)
+        mock_nsfw.assert_called_once()
+        mock_shape.assert_called_once()
+        mock_tex.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -119,6 +119,9 @@ class ModelManager:
 
     def __init__(self):
         self._lock = threading.RLock()
+        self._nsfw_lock = threading.RLock()
+        self._shape_lock = threading.RLock()
+        self._tex_lock = threading.RLock()
         self.nsfw_adapter = NSFWModerationAdapter(model_name=NSFW_MODEL_NAME)
         self.hunyuan_adapter = Hunyuan3DAdapter(settings=settings)
         self.nsfw_processor = None
@@ -133,7 +136,7 @@ class ModelManager:
 
     def load_nsfw(self):
         """Lazy load NSFW classification model on CPU."""
-        with self._lock:
+        with self._nsfw_lock:
             if self.nsfw_model is None:
                 self.nsfw_adapter.model_name = NSFW_MODEL_NAME
                 self.nsfw_processor, self.nsfw_model = self.nsfw_adapter.load()
@@ -141,7 +144,7 @@ class ModelManager:
 
     def load_shape_pipeline(self):
         """Lazy load rembg and shape pipeline with CPU offloading."""
-        with self._lock:
+        with self._shape_lock:
             if self.hunyuan_worker is None:
                 self.hunyuan_worker = {}
             self.hunyuan_adapter.rembg = self.hunyuan_worker.get("rembg")
@@ -167,7 +170,7 @@ class ModelManager:
         paint_mode: Optional[str] = None,
     ):
         """Lazy load texture pipeline with CPU offloading."""
-        with self._lock:
+        with self._tex_lock:
             if self.hunyuan_worker is None:
                 self.hunyuan_worker = {}
             self.hunyuan_adapter.tex_pipeline = self.hunyuan_worker.get("tex_pipeline")
@@ -180,13 +183,21 @@ class ModelManager:
             return tex_pipe
 
     def start_background_prewarm(self) -> Optional[threading.Thread]:
-        """Pre-warm NSFW and Shape pipelines into CPU RAM asynchronously at worker startup."""
+        """Pre-warm NSFW, Shape, and optionally Texture pipelines into CPU RAM asynchronously."""
         def _prewarm():
             try:
                 logger.info("[PREWARM] Loading NSFW and Shape pipelines into CPU RAM...")
-                self.load_nsfw()
+                nsfw_thread = threading.Thread(
+                    target=self.load_nsfw, name="model-prewarm-nsfw", daemon=True
+                )
+                nsfw_thread.start()
                 self.load_shape_pipeline()
-                logger.info("[PREWARM] CPU prewarm completed.")
+                nsfw_thread.join()
+                logger.info("[PREWARM] CPU prewarm completed (NSFW + Shape).")
+                if settings.prewarm_texture:
+                    logger.info("[PREWARM] Loading Texture pipeline into CPU RAM...")
+                    self.load_tex_pipeline()
+                    logger.info("[PREWARM] Texture CPU prewarm completed.")
             except Exception as exc:
                 logger.warning("[PREWARM] Background prewarm skipped/failed: %s", exc)
 

@@ -16,6 +16,7 @@ import copy
 import importlib
 import inspect
 import os
+from pathlib import Path
 from typing import List, Optional, Union
 
 import numpy as np
@@ -156,12 +157,27 @@ class Hunyuan3DDiTPipeline:
             ckpt_path = ckpt_path.replace('.ckpt', '.safetensors')
         if not os.path.exists(ckpt_path):
             raise FileNotFoundError(f"Model file {ckpt_path} not found")
-        logger.info(f"Loading model from {ckpt_path}")
+
+        ram_buf = None
+        load_path = ckpt_path
+        try:
+            from core.fast_cache import read_file_sequential_bytes, stage_file_to_local
+
+            rel_key = f"shape/{Path(ckpt_path).parent.parent.name}/{Path(ckpt_path).parent.name}/{Path(ckpt_path).name}"
+            staged_path = stage_file_to_local(Path(ckpt_path), rel_key)
+            if staged_path != Path(ckpt_path):
+                load_path = str(staged_path)
+            elif not use_safetensors:
+                ram_buf = read_file_sequential_bytes(Path(ckpt_path))
+        except ImportError:
+            pass
+
+        logger.info(f"Loading model from {load_path}")
 
         if use_safetensors:
             # parse safetensors
             import safetensors.torch
-            safetensors_ckpt = safetensors.torch.load_file(ckpt_path, device='cpu')
+            safetensors_ckpt = safetensors.torch.load_file(load_path, device='cpu')
             ckpt = {}
             for key, value in safetensors_ckpt.items():
                 model_name = key.split('.')[0]
@@ -170,7 +186,11 @@ class Hunyuan3DDiTPipeline:
                     ckpt[model_name] = {}
                 ckpt[model_name][new_key] = value
         else:
-            ckpt = torch.load(ckpt_path, map_location='cpu', weights_only=True)
+            try:
+                ckpt = torch.load(ram_buf if ram_buf is not None else load_path, map_location='cpu', weights_only=True)
+            finally:
+                if ram_buf is not None:
+                    ram_buf.close()
         # load model
         model = instantiate_from_config(config['model'])
         model.load_state_dict(ckpt['model'])
