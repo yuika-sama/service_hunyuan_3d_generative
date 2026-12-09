@@ -26,6 +26,7 @@ DEFAULT_TEXTURE_RESOLUTION = 2048
 DEFAULT_BAKE_EXP = 4
 DEFAULT_INFERENCE_STEPS = 30
 DEFAULT_SHAPE_NUM_CHUNKS = 65536
+DEFAULT_GUIDANCE_SCALE = 5.0
 
 SUPPORTED_OUTPUT_FORMATS = ("glb", "obj", "ply")
 SUPPORTED_MESH_INPUT_FORMATS = ("glb", "obj", "ply")
@@ -213,6 +214,7 @@ class WorkerSettings:
     enable_delight: bool
     hunyuan_dir: str
     prewarm_texture: bool = False
+    default_guidance_scale: float = DEFAULT_GUIDANCE_SCALE
 
     @property
     def default_output_format(self) -> str:
@@ -264,4 +266,7 @@ def load_settings(base_dir: Optional[Path] = None) -> WorkerSettings:
         enable_delight=os.getenv("HUNYUAN_ENABLE_DELIGHT", "0").lower() in ("1", "true"),
         hunyuan_dir=hunyuan_dir,
         prewarm_texture=os.getenv("PREWARM_TEXTURE", "0").lower() in ("1", "true"),
+        default_guidance_scale=float(
+            os.getenv("DEFAULT_GUIDANCE_SCALE", str(DEFAULT_GUIDANCE_SCALE))
+        ),
     )

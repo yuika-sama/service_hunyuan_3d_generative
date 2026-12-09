@@ -467,7 +467,7 @@ def handle_generate3d(
     octree_res = int(job_input.get("octree_resolution", DEFAULT_OCTREE_RESOLUTION))
     steps = int(job_input.get("num_inference_steps", DEFAULT_INFERENCE_STEPS))
     num_chunks = int(job_input.get("num_chunks", settings.default_shape_num_chunks))
-    guidance = float(job_input.get("guidance_scale", 5.0))
+    guidance = float(job_input.get("guidance_scale", settings.default_guidance_scale))
     face_count = int(job_input.get("face_count", DEFAULT_FACE_COUNT))
     enable_texture = bool(job_input.get("texture", True))
     force_rembg = bool(job_input.get("force_rembg", False))

@@ -704,6 +704,16 @@ class TestPerformanceOptimizations(unittest.TestCase):
                 )
             self.assertEqual(found, snap)
 
+    def test_default_guidance_scale_from_env(self):
+        from core.config import load_settings
+        from core.validation import get_parameter_schema
+
+        with patch.dict(os.environ, {"DEFAULT_GUIDANCE_SCALE": "6.5"}):
+            loaded = load_settings()
+        self.assertEqual(loaded.default_guidance_scale, 6.5)
+        schema = get_parameter_schema(loaded)
+        self.assertEqual(schema["parameters"]["guidance_scale"]["default"], 6.5)
+
 
 if __name__ == "__main__":
     unittest.main()

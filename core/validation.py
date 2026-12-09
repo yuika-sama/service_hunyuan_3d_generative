@@ -272,6 +272,7 @@ def get_parameter_schema(settings: Optional[WorkerSettings] = None) -> Dict[str,
     default_steps = settings.default_inference_steps if settings else 30
     default_octree = settings.default_octree_resolution if settings else 256
     default_chunks = settings.default_shape_num_chunks if settings else 65536
+    default_guidance = settings.default_guidance_scale if settings else 5.0
     default_faces = settings.default_face_count if settings else 40000
     default_tex_res = settings.default_texture_resolution if settings else 2048
     default_bake = settings.default_bake_exp if settings else 4
@@ -316,7 +317,7 @@ def get_parameter_schema(settings: Optional[WorkerSettings] = None) -> Dict[str,
             "guidance_scale": {
                 "type": "number",
                 "description": "Classifier-free guidance scale",
-                "default": 5.0,
+                "default": default_guidance,
                 "minimum": 0.0,
                 "maximum": 20.0,
                 "required": False,
