@@ -74,5 +74,5 @@ COPY runpod_handler.py /app/runpod_handler.py
 COPY start.sh /app/start.sh
 RUN chmod +x /app/start.sh
 
-# Run entrypoint script
-CMD ["/app/start.sh"]
+# Run entrypoint script (ENTRYPOINT prevents Runpod cmd/args overrides from replacing start.sh)
+ENTRYPOINT ["/app/start.sh"]
