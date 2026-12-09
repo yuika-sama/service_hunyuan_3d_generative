@@ -136,6 +136,39 @@ def stage_file_to_local(
         return src
 
 
+def stage_files_parallel(
+    items: Iterable[tuple[Path, str]],
+    *,
+    volume_path: Optional[str] = None,
+    max_workers: int = 3,
+    chunk_size: int = 8 * 1024 * 1024,
+) -> dict[Path, Path]:
+    """Stage multiple network-volume files onto fast local storage in parallel."""
+    pairs = list(items)
+    if not pairs:
+        return {}
+    workers = max(1, min(max_workers, len(pairs)))
+    results: dict[Path, Path] = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        future_map = {
+            pool.submit(
+                stage_file_to_local,
+                src,
+                rel_key,
+                volume_path=volume_path,
+                chunk_size=chunk_size,
+            ): src
+            for src, rel_key in pairs
+        }
+        for fut, src in future_map.items():
+            try:
+                results[src] = fut.result()
+            except Exception as exc:
+                logger.warning("Parallel stage failed for %s (%s); reading directly.", src, exc)
+                results[src] = src
+    return results
+
+
 def stage_directory_to_local(
     src_dir: Path,
     rel_key: str,

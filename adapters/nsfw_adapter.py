@@ -31,15 +31,17 @@ class NSFWModerationAdapter(BaseAdapter):
 
     @staticmethod
     def _find_cached_snapshot(model_name: str) -> Optional[Path]:
+        baked_hf = Path(os.getenv("BAKED_MODELS_DIR", "/app/baked_models")) / "huggingface"
         hf_home = Path(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")))
-        for candidate in (model_name, model_name.replace("_", "-")):
-            snaps = hf_home / "hub" / f"models--{candidate.replace('/', '--')}" / "snapshots"
-            if not snaps.is_dir():
-                continue
-            for snap in snaps.iterdir():
-                if (snap / "config.json").is_file() and (snap / "preprocessor_config.json").is_file():
-                    if (snap / "model.safetensors").is_file() or (snap / "pytorch_model.bin").is_file():
-                        return snap
+        for base in (baked_hf, hf_home):
+            for candidate in (model_name, model_name.replace("_", "-")):
+                snaps = base / "hub" / f"models--{candidate.replace('/', '--')}" / "snapshots"
+                if not snaps.is_dir():
+                    continue
+                for snap in snaps.iterdir():
+                    if (snap / "config.json").is_file() and (snap / "preprocessor_config.json").is_file():
+                        if (snap / "model.safetensors").is_file() or (snap / "pytorch_model.bin").is_file():
+                            return snap
         return None
 
     def load(self) -> Tuple[Any, Any]:

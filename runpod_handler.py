@@ -183,21 +183,32 @@ class ModelManager:
             return tex_pipe
 
     def start_background_prewarm(self) -> Optional[threading.Thread]:
-        """Pre-warm NSFW, Shape, and optionally Texture pipelines into CPU RAM asynchronously."""
+        """Pre-warm NSFW, Shape, and optionally Texture pipelines into CPU RAM concurrently."""
+        from concurrent.futures import ThreadPoolExecutor
+
         def _prewarm():
             try:
-                logger.info("[PREWARM] Loading NSFW and Shape pipelines into CPU RAM...")
-                nsfw_thread = threading.Thread(
-                    target=self.load_nsfw, name="model-prewarm-nsfw", daemon=True
+                if self.hunyuan_worker is None:
+                    self.hunyuan_worker = {}
+                logger.info(
+                    "[PREWARM] Loading NSFW, Shape%s pipelines into CPU RAM in parallel...",
+                    " and Texture" if settings.prewarm_texture else "",
                 )
-                nsfw_thread.start()
-                self.load_shape_pipeline()
-                nsfw_thread.join()
-                logger.info("[PREWARM] CPU prewarm completed (NSFW + Shape).")
+                tasks = [
+                    ("NSFW", self.load_nsfw),
+                    ("Shape", self.load_shape_pipeline),
+                ]
                 if settings.prewarm_texture:
-                    logger.info("[PREWARM] Loading Texture pipeline into CPU RAM...")
-                    self.load_tex_pipeline()
-                    logger.info("[PREWARM] Texture CPU prewarm completed.")
+                    tasks.append(("Texture", self.load_tex_pipeline))
+
+                with ThreadPoolExecutor(max_workers=len(tasks), thread_name_prefix="prewarm") as pool:
+                    futures = [(name, pool.submit(fn)) for name, fn in tasks]
+                    for name, fut in futures:
+                        try:
+                            fut.result()
+                        except Exception as task_exc:
+                            logger.warning("[PREWARM] %s prewarm failed: %s", name, task_exc)
+                logger.info("[PREWARM] Parallel CPU prewarm completed.")
             except Exception as exc:
                 logger.warning("[PREWARM] Background prewarm skipped/failed: %s", exc)
 

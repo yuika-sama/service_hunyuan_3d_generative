@@ -632,6 +632,78 @@ class TestPerformanceOptimizations(unittest.TestCase):
         mock_shape.assert_called_once()
         mock_tex.assert_called_once()
 
+    def test_preload_marker_skips_redundant_checks(self):
+        import preload_models
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as vol_dir:
+            vol = Path(vol_dir)
+            hf_dir = vol / "huggingface"
+            u2net_dir = vol / "cache" / "u2net"
+            hf_dir.mkdir(parents=True)
+            u2net_dir.mkdir(parents=True)
+            u2net_file = u2net_dir / "u2net.onnx"
+            u2net_file.write_bytes(b"\x00")
+            with open(u2net_file, "r+b") as f:
+                f.truncate(101 * 1024 * 1024)
+
+            with patch.dict(
+                os.environ,
+                {
+                    "RUNPOD_VOLUME_PATH": vol_dir,
+                    "HF_HOME": str(hf_dir),
+                    "U2NET_HOME": str(u2net_dir),
+                },
+            ), patch.object(preload_models, "preload_shape_checkpoint") as mock_shape:
+                preload_models.preload(full_texture=False, include_nsfw=False)
+                self.assertEqual(mock_shape.call_count, 1)
+                self.assertTrue((vol / ".preload_done.json").is_file())
+
+                # Second call with same config should hit marker and skip shape check.
+                preload_models.preload(full_texture=False, include_nsfw=False)
+                self.assertEqual(mock_shape.call_count, 1)
+
+    def test_fast_cache_stage_files_parallel(self):
+        from core.fast_cache import stage_files_parallel
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as vol_dir, TemporaryDirectory() as cache_dir:
+            f1 = Path(vol_dir) / "a.bin"
+            f2 = Path(vol_dir) / "b.bin"
+            f1.write_bytes(b"alpha-123")
+            f2.write_bytes(b"beta-456")
+            with patch.dict(
+                os.environ,
+                {"RUNPOD_VOLUME_PATH": vol_dir, "LOCAL_CACHE_DIR": cache_dir},
+            ):
+                staged = stage_files_parallel([(f1, "p/a.bin"), (f2, "p/b.bin")], max_workers=2)
+            self.assertEqual(staged[f1].read_bytes(), b"alpha-123")
+            self.assertEqual(staged[f2].read_bytes(), b"beta-456")
+            self.assertEqual(staged[f1].parent, Path(cache_dir) / "bookaria-fast-cache" / "p")
+
+    def test_baked_models_lookup_for_nsfw(self):
+        from adapters.nsfw_adapter import NSFWModerationAdapter
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as baked_dir, TemporaryDirectory() as empty_hf:
+            snap = (
+                Path(baked_dir)
+                / "huggingface"
+                / "hub"
+                / "models--strangerguardhf--nsfw_image_detection"
+                / "snapshots"
+                / "baked1"
+            )
+            snap.mkdir(parents=True)
+            (snap / "config.json").write_text("{}", encoding="utf-8")
+            (snap / "preprocessor_config.json").write_text("{}", encoding="utf-8")
+            (snap / "model.safetensors").write_bytes(b"weights")
+            with patch.dict(os.environ, {"BAKED_MODELS_DIR": baked_dir, "HF_HOME": empty_hf}):
+                found = NSFWModerationAdapter._find_cached_snapshot(
+                    "strangerguardhf/nsfw_image_detection"
+                )
+            self.assertEqual(found, snap)
+
 
 if __name__ == "__main__":
     unittest.main()

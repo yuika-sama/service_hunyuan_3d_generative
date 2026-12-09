@@ -55,6 +55,13 @@ COPY requirements-runpod.txt /app/requirements-runpod.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip3 install -r /app/requirements-runpod.txt
 
+# Pre-bake lightweight models (u2net.onnx + NSFW classifier) into container image for instant cold starts
+ENV BAKED_MODELS_DIR="/app/baked_models"
+RUN mkdir -p /app/baked_models/u2net /app/baked_models/huggingface && \
+    curl -L --fail --retry 3 -o /app/baked_models/u2net/u2net.onnx \
+    https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx && \
+    HF_HOME=/app/baked_models/huggingface python3 -c "from transformers import AutoImageProcessor, SiglipForImageClassification; AutoImageProcessor.from_pretrained('strangerguardhf/nsfw_image_detection'); SiglipForImageClassification.from_pretrained('strangerguardhf/nsfw_image_detection')"
+
 # Build native custom rasterizer and differentiable renderer
 COPY 3d_generative/Hunyuan3D-2-main/hy3dgen/texgen/custom_rasterizer /tmp/custom_rasterizer
 RUN cd /tmp/custom_rasterizer && python3 setup.py install && rm -rf /tmp/custom_rasterizer

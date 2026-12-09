@@ -35,25 +35,27 @@ def _nsfw_snapshot_cached(model_name: str) -> bool:
     """Return True if a complete, valid HuggingFace snapshot for the NSFW classifier exists locally."""
     import json
 
+    baked_hf = Path(os.getenv("BAKED_MODELS_DIR", "/app/baked_models")) / "huggingface"
     hf_home = Path(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")))
-    for candidate in (model_name, model_name.replace("_", "-")):
-        snaps = hf_home / "hub" / f"models--{candidate.replace('/', '--')}" / "snapshots"
-        if not snaps.is_dir():
-            continue
-        for snap in snaps.iterdir():
-            cfg = snap / "config.json"
-            prep = snap / "preprocessor_config.json"
-            has_weights = (snap / "model.safetensors").is_file() or (
-                snap / "pytorch_model.bin"
-            ).is_file()
-            if not (cfg.is_file() and prep.is_file() and has_weights):
+    for base in (baked_hf, hf_home):
+        for candidate in (model_name, model_name.replace("_", "-")):
+            snaps = base / "hub" / f"models--{candidate.replace('/', '--')}" / "snapshots"
+            if not snaps.is_dir():
                 continue
-            try:
-                json.loads(cfg.read_text(encoding="utf-8"))
-                json.loads(prep.read_text(encoding="utf-8"))
-                return True
-            except (OSError, UnicodeError, ValueError):
-                continue
+            for snap in snaps.iterdir():
+                cfg = snap / "config.json"
+                prep = snap / "preprocessor_config.json"
+                has_weights = (snap / "model.safetensors").is_file() or (
+                    snap / "pytorch_model.bin"
+                ).is_file()
+                if not (cfg.is_file() and prep.is_file() and has_weights):
+                    continue
+                try:
+                    json.loads(cfg.read_text(encoding="utf-8"))
+                    json.loads(prep.read_text(encoding="utf-8"))
+                    return True
+                except (OSError, UnicodeError, ValueError):
+                    continue
     return False
 
 
@@ -69,7 +71,86 @@ def preload_shape_checkpoint():
     )
 
 
+def _preload_marker_path() -> Path | None:
+    """Return the persistent preload marker path on the mounted RunPod volume, if any."""
+    vol = resolve_volume_path()
+    if vol and os.path.isdir(vol):
+        return Path(vol) / ".preload_done.json"
+    return None
+
+
+def _expected_marker_payload(full_texture: bool, include_nsfw: bool) -> dict:
+    return {
+        "shape_model": os.getenv("HUNYUAN_SHAPE_MODEL", HUNYUAN_SHAPE_MODEL),
+        "shape_subfolder": os.getenv("HUNYUAN_SHAPE_SUBFOLDER", HUNYUAN_SHAPE_SUBFOLDER),
+        "tex_model": os.getenv("HUNYUAN_TEX_MODEL", "tencent/Hunyuan3D-2"),
+        "tex_subfolder": os.getenv("HUNYUAN_TEX_SUBFOLDER", "hunyuan3d-paint-v2-0"),
+        "nsfw_model": os.getenv("NSFW_MODEL_NAME", "strangerguardhf/nsfw_image_detection"),
+        "full_texture": bool(full_texture),
+        "include_nsfw": bool(include_nsfw),
+    }
+
+
+def _is_preload_marker_valid(full_texture: bool, include_nsfw: bool) -> bool:
+    """Return True if the persistent volume already completed preload for the current config."""
+    import json
+
+    if os.getenv("PRELOAD_FORCE", "0").lower() in ("1", "true"):
+        return False
+    marker = _preload_marker_path()
+    if marker is None or not marker.is_file():
+        return False
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return False
+    expected = _expected_marker_payload(full_texture, include_nsfw)
+    if not isinstance(data, dict):
+        return False
+    for k, v in expected.items():
+        if k in ("full_texture", "include_nsfw"):
+            # A previous --full/--nsfw run also satisfies non-full/non-nsfw runs.
+            if v and not data.get(k):
+                return False
+        elif data.get(k) != v:
+            return False
+
+    hf_home = Path(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")))
+    u2net_home = Path(os.environ.get("U2NET_HOME", os.path.expanduser("~/.u2net")))
+    u2net_file = u2net_home / "u2net.onnx"
+    baked_u2net = Path(os.getenv("BAKED_MODELS_DIR", "/app/baked_models")) / "u2net" / "u2net.onnx"
+    if not hf_home.is_dir():
+        return False
+    has_u2net = (u2net_file.is_file() and u2net_file.stat().st_size >= 100 * 1024 * 1024) or (
+        baked_u2net.is_file() and baked_u2net.stat().st_size >= 100 * 1024 * 1024
+    )
+    if not has_u2net:
+        return False
+    if include_nsfw and not _nsfw_snapshot_cached(expected["nsfw_model"]):
+        return False
+    return True
+
+
+def _write_preload_marker(full_texture: bool, include_nsfw: bool) -> None:
+    import json
+
+    marker = _preload_marker_path()
+    if marker is None:
+        return
+    try:
+        payload = _expected_marker_payload(full_texture, include_nsfw)
+        tmp = marker.with_name(f".{marker.name}.tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp, marker)
+    except OSError as exc:
+        print(f"[PRELOAD WARNING] Could not write preload marker: {exc}")
+
+
 def preload(full_texture: bool = False, include_nsfw: bool = False):
+    if _is_preload_marker_valid(full_texture, include_nsfw):
+        print("[PRELOAD] Valid preload marker found on volume; skipping redundant checks.")
+        return
+
     failures = []
     active_cache = os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface"))
     print("=" * 60)
@@ -83,6 +164,7 @@ def preload(full_texture: bool = False, include_nsfw: bool = False):
 
     print("[PRELOAD] 1/4 Checking / downloading BackgroundRemover model (u2net.onnx)...")
     try:
+        baked_u2net = Path(os.getenv("BAKED_MODELS_DIR", "/app/baked_models")) / "u2net" / "u2net.onnx"
         u2net_home = os.environ.get("U2NET_HOME", os.path.expanduser("~/.u2net"))
         u2net_path = os.path.join(u2net_home, "u2net.onnx")
         if os.path.isfile(u2net_path) and os.path.getsize(u2net_path) < 10000:
@@ -91,7 +173,9 @@ def preload(full_texture: bool = False, include_nsfw: bool = False):
                 os.remove(u2net_path)
             except OSError:
                 pass
-        if os.path.isfile(u2net_path) and os.path.getsize(u2net_path) >= 100 * 1024 * 1024:
+        if (baked_u2net.is_file() and baked_u2net.stat().st_size >= 100 * 1024 * 1024) or (
+            os.path.isfile(u2net_path) and os.path.getsize(u2net_path) >= 100 * 1024 * 1024
+        ):
             print("[PRELOAD] BackgroundRemover (u2net.onnx) already cached; skipping RAM load.")
         else:
             from hy3dgen.rembg import BackgroundRemover
@@ -170,6 +254,7 @@ def preload(full_texture: bool = False, include_nsfw: bool = False):
     if failures:
         raise RuntimeError(f"Model preload failed: {', '.join(failures)}")
 
+    _write_preload_marker(full_texture, include_nsfw)
     print("=" * 60)
     print(" [PRELOAD] Preload process completed successfully.")
     print("=" * 60)

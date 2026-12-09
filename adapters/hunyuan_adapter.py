@@ -77,16 +77,20 @@ class Hunyuan3DAdapter(BaseAdapter):
             logger.info("Loading BackgroundRemover (rembg)...")
             u2net_home = os.environ.get("U2NET_HOME", os.path.expanduser("~/.u2net"))
             u2net_path = os.path.join(u2net_home, "u2net.onnx")
-            if os.path.isfile(u2net_path) and os.path.getsize(u2net_path) < 10000:
-                logger.warning("Removing truncated/corrupt u2net model at %s", u2net_path)
-                try:
-                    os.remove(u2net_path)
-                except OSError:
-                    pass
-            elif os.path.isfile(u2net_path):
-                staged_u2net = stage_file_to_local(Path(u2net_path), "u2net/u2net.onnx")
-                if staged_u2net != Path(u2net_path):
-                    os.environ["U2NET_HOME"] = str(staged_u2net.parent)
+            baked_u2net = Path(os.getenv("BAKED_MODELS_DIR", "/app/baked_models")) / "u2net" / "u2net.onnx"
+            if baked_u2net.is_file() and baked_u2net.stat().st_size >= 100 * 1024 * 1024:
+                os.environ["U2NET_HOME"] = str(baked_u2net.parent)
+            else:
+                if os.path.isfile(u2net_path) and os.path.getsize(u2net_path) < 10000:
+                    logger.warning("Removing truncated/corrupt u2net model at %s", u2net_path)
+                    try:
+                        os.remove(u2net_path)
+                    except OSError:
+                        pass
+                elif os.path.isfile(u2net_path):
+                    staged_u2net = stage_file_to_local(Path(u2net_path), "u2net/u2net.onnx")
+                    if staged_unet := (staged_u2net if staged_u2net != Path(u2net_path) else None):
+                        os.environ["U2NET_HOME"] = str(staged_unet.parent)
             from hy3dgen.rembg import BackgroundRemover
 
             self.rembg = BackgroundRemover()
